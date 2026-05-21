@@ -271,6 +271,20 @@ export default async function handler(req, res) {
       });
     }
 
+    /* LIST_PRODUCTS — prodotti per il selettore jackpot (usa Admin token) */
+    if (action === 'list_products') {
+      const data = await sf('/products.json?status=active&limit=250&fields=id,title,image,variants');
+      const products = (data.products || []).map(p => ({
+        id: p.id,
+        title: p.title,
+        image: p.image ? p.image.src : '',
+        variants: (p.variants || [])
+          .filter(v => v.inventory_quantity === null || v.inventory_quantity > 0 || v.inventory_policy === 'continue')
+          .map(v => ({ id: v.id, title: v.title, price: v.price })),
+      })).filter(p => p.variants.length > 0);
+      return res.json({ ok: true, products });
+    }
+
     return res.status(400).json({ error: `Azione sconosciuta: ${action}` });
 
   } catch (err) {
@@ -278,4 +292,3 @@ export default async function handler(req, res) {
     return res.status(500).json({ error: err.message });
   }
 }
-
