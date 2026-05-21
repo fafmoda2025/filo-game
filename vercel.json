@@ -1,0 +1,16 @@
+{
+  "version": 2,
+  "functions": {
+    "api/game.js": { "maxDuration": 15 }
+  },
+  "headers": [
+    {
+      "source": "/api/(.*)",
+      "headers": [
+        { "key": "Access-Control-Allow-Origin", "value": "*" },
+        { "key": "Access-Control-Allow-Methods", "value": "POST, OPTIONS" },
+        { "key": "Access-Control-Allow-Headers", "value": "Content-Type, X-Game-Secret" }
+      ]
+    }
+  ]
+}
