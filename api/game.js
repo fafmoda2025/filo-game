@@ -1,26 +1,60 @@
 // api/game.js — Vercel Serverless Function
-// Deploy su Vercel, imposta le env vars nel dashboard Vercel:
-//   SHOPIFY_STORE_DOMAIN  = tuonegozio.myshopify.com
-//   SHOPIFY_ADMIN_TOKEN   = shpat_xxxxxxxxxxxx  (dalla Custom App)
-//   GAME_SECRET           = una stringa random che metti anche nel .liquid
 
-const STORE    = process.env.SHOPIFY_STORE_DOMAIN;
-const TOKEN    = process.env.SHOPIFY_ADMIN_TOKEN;
-const SECRET   = process.env.GAME_SECRET;
-const API_VER  = '2024-01';
-const BASE     = `https://${STORE}/admin/api/${API_VER}`;
+const STORE         = process.env.SHOPIFY_STORE_DOMAIN;
+const CLIENT_ID     = process.env.SHOPIFY_CLIENT_ID;
+const CLIENT_SECRET = process.env.SHOPIFY_CLIENT_SECRET;
+const SECRET        = process.env.GAME_SECRET;
+const API_VER       = '2024-01';
+const BASE          = `https://${STORE}/admin/api/${API_VER}`;
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
+// ── GESTIONE AUTOMATICA TOKEN (OAUTH CLIENTI) ────────────────────────────────
+let currentAccessToken = null;
+let tokenExpiresAt = 0;
+
+async function getShopifyToken() {
+  // Usa il token in memoria se è ancora valido (con un margine di 5 minuti)
+  if (currentAccessToken && Date.now() < tokenExpiresAt - 300000) {
+    return currentAccessToken;
+  }
+
+  const tokenUrl = `https://${STORE}/admin/oauth/access_token`;
+  const body = new URLSearchParams({
+    grant_type: 'client_credentials',
+    client_id: CLIENT_ID,
+    client_secret: CLIENT_SECRET
+  });
+
+  const res = await fetch(tokenUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: body.toString()
+  });
+
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`Impossibile generare il token OAuth: ${res.status} ${text}`);
+  }
+
+  const data = await res.json();
+  currentAccessToken = data.access_token;
+  tokenExpiresAt = Date.now() + (data.expires_in * 1000);
+  
+  return currentAccessToken;
+}
+
+// ── HELPERS ──────────────────────────────────────────────────────────────────
 
 async function shopifyFetch(path, method = 'GET', body = null) {
+  const token = await getShopifyToken();
   const opts = {
     method,
     headers: {
-      'X-Shopify-Access-Token': TOKEN,
+      'X-Shopify-Access-Token': token,
       'Content-Type': 'application/json',
     },
   };
   if (body) opts.body = JSON.stringify(body);
+  
   const res = await fetch(`${BASE}${path}`, opts);
   if (!res.ok) {
     const txt = await res.text();
@@ -29,7 +63,6 @@ async function shopifyFetch(path, method = 'GET', body = null) {
   return res.json();
 }
 
-// Legge metafield customer (namespace: filo_game)
 async function getCustomerMeta(customerId) {
   const data = await shopifyFetch(
     `/customers/${customerId}/metafields.json?namespace=filo_game`
@@ -39,9 +72,7 @@ async function getCustomerMeta(customerId) {
   return mf;
 }
 
-// Crea o aggiorna un singolo metafield
 async function setMetafield(customerId, key, value, type = 'json') {
-  // cerca se esiste già
   const data = await shopifyFetch(
     `/customers/${customerId}/metafields.json?namespace=filo_game&key=${key}`
   );
@@ -60,11 +91,8 @@ async function setMetafield(customerId, key, value, type = 'json') {
   return shopifyFetch(`/customers/${customerId}/metafields.json`, 'POST', payload);
 }
 
-// Genera discount code univoco
 async function createDiscountCode(customerId, type, amount) {
   const code = `FILO-${customerId}-${Date.now()}`;
-
-  // Crea price rule
   const ruleBody = {
     price_rule: {
       title: `Filo Game - ${type}`,
@@ -97,7 +125,6 @@ async function createDiscountCode(customerId, type, amount) {
   return { code, ruleId };
 }
 
-// Crea Draft Order jackpot (prodotto gratis + spedizione gratis)
 async function createJackpotDraftOrder(customerId, variantId) {
   const body = {
     draft_order: {
@@ -116,22 +143,19 @@ async function createJackpotDraftOrder(customerId, variantId) {
   return data.draft_order;
 }
 
-// ── CORS helper ───────────────────────────────────────────────────────────────
-
 function cors(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Game-Secret');
 }
 
-// ── Main handler ──────────────────────────────────────────────────────────────
+// ── MAIN HANDLER ─────────────────────────────────────────────────────────────
 
 export default async function handler(req, res) {
   cors(res);
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
-  // Verifica secret
   if (req.headers['x-game-secret'] !== SECRET) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
@@ -141,7 +165,6 @@ export default async function handler(req, res) {
   if (!customerId) return res.status(400).json({ error: 'customerId required' });
 
   try {
-    // ── GET WALLET ──────────────────────────────────────────────────────────
     if (action === 'get_wallet') {
       const meta = await getCustomerMeta(customerId);
       return res.json({
@@ -151,9 +174,8 @@ export default async function handler(req, res) {
       });
     }
 
-    // ── RECORD CRASH (perdita → rimborso saldo) ─────────────────────────────
     if (action === 'record_crash') {
-      const { betAmount } = payload; // es. 3.00
+      const { betAmount } = payload;
       const meta = await getCustomerMeta(customerId);
       const currentBalance = meta.balance ? parseFloat(JSON.parse(meta.balance.value)) : 0;
       const newBalance = parseFloat((currentBalance + betAmount).toFixed(2));
@@ -168,23 +190,19 @@ export default async function handler(req, res) {
       });
 
       await setMetafield(customerId, 'balance', newBalance);
-      await setMetafield(customerId, 'history', history.slice(0, 50)); // max 50 voci
+      await setMetafield(customerId, 'history', history.slice(0, 50));
 
       return res.json({ ok: true, newBalance });
     }
 
-    // ── RECORD WIN (vittoria → genera codice sconto) ─────────────────────────
     if (action === 'record_win') {
       const { prizeType, betAmount } = payload;
-      // prizeType: 'discount_20' | 'shipping' | 'shipping_discount_20'
       const meta = await getCustomerMeta(customerId);
       const history = meta.history ? JSON.parse(meta.history.value) : [];
       let discountCode = null;
       let label = '';
 
       if (prizeType === 'discount_20') {
-        // Generiamo codice sconto 20% fisso come 20% del bet
-        // In realtà usiamo un codice sconto con valore percentuale
         const { code } = await createDiscountCode(customerId, 'percentage_20', 20);
         discountCode = code;
         label = 'Sconto 20% — codice generato';
@@ -193,7 +211,6 @@ export default async function handler(req, res) {
         discountCode = code;
         label = 'Spedizione gratuita — codice generato';
       } else if (prizeType === 'shipping_discount_20') {
-        // Genera due codici
         const s = await createDiscountCode(customerId, 'shipping', 0);
         const d = await createDiscountCode(customerId, 'percentage_20', 20);
         discountCode = `${s.code} + ${d.code}`;
@@ -214,9 +231,8 @@ export default async function handler(req, res) {
       return res.json({ ok: true, discountCode, label });
     }
 
-    // ── APPLY BALANCE (usa saldo virtuale → genera codice sconto) ───────────
     if (action === 'apply_balance') {
-      const { amount } = payload; // importo da scalare
+      const { amount } = payload;
       const meta = await getCustomerMeta(customerId);
       const currentBalance = meta.balance ? parseFloat(JSON.parse(meta.balance.value)) : 0;
 
@@ -241,11 +257,8 @@ export default async function handler(req, res) {
       return res.json({ ok: true, discountCode: code, newBalance });
     }
 
-    // ── JACKPOT: crea draft order ────────────────────────────────────────────
     if (action === 'jackpot_checkout') {
       const { variantId } = payload;
-
-      // Controlla che il jackpot non sia già stato usato
       const meta = await getCustomerMeta(customerId);
       if (meta.jackpot_used && JSON.parse(meta.jackpot_used.value)) {
         return res.status(400).json({ error: 'Jackpot già utilizzato' });
@@ -271,9 +284,9 @@ export default async function handler(req, res) {
       });
     }
 
-    /* LIST_PRODUCTS — prodotti per il selettore jackpot (usa Admin token) */
+    /* LIST_PRODUCTS — corretto a shopifyFetch */
     if (action === 'list_products') {
-      const data = await sf('/products.json?status=active&limit=250&fields=id,title,image,variants');
+      const data = await shopifyFetch('/products.json?status=active&limit=250&fields=id,title,image,variants');
       const products = (data.products || []).map(p => ({
         id: p.id,
         title: p.title,
