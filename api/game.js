@@ -111,8 +111,7 @@ async function createDiscountCode(customerId, type, amount) {
 
   if (type === 'shipping') {
     ruleBody.price_rule.target_type = 'shipping_line';
-    ruleBody.price_rule.target_selection = 'entitled';
-    ruleBody.price_rule.entitled_shipping_price_check = {};
+    ruleBody.price_rule.allocation_method = 'each'; // Fix specifico di Shopify per le spedizioni (evita errore 422)
   }
 
   const rule = await shopifyFetch('/price_rules.json', 'POST', ruleBody);
@@ -284,7 +283,6 @@ export default async function handler(req, res) {
       });
     }
 
-    /* LIST_PRODUCTS — corretto a shopifyFetch */
     if (action === 'list_products') {
       const data = await shopifyFetch('/products.json?status=active&limit=250&fields=id,title,image,variants');
       const products = (data.products || []).map(p => ({
